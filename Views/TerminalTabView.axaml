@@ -1,12 +1,15 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:terminal="using:KiteShell.Terminal"
+             xmlns:terminal="using:SvcSystems.UI.Terminal"
              xmlns:models="using:KiteShell.Models"
              x:Class="KiteShell.Views.TerminalTabView">
     <Grid x:Name="RootGrid" ColumnDefinitions="*,0,0">
         <Grid Grid.Column="0" RowDefinitions="*,Auto,30">
             <Grid Grid.Row="0">
-                <terminal:TerminalControl x:Name="Terminal" />
+                <terminal:TerminalControl x:Name="Terminal"
+                                          FontFamily="JetBrains Mono, Cascadia Mono, Consolas, DejaVu Sans Mono, Noto Sans Mono CJK SC, monospace"
+                                          FontSize="14"
+                                          RightClickAction="CopyOrPaste" />
 
                 <Border x:Name="ConnectingOverlay"
                         IsVisible="False"
@@ -76,13 +79,22 @@
                 BorderThickness="1,0,0,0"
                 IsVisible="False">
             <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
-                <Grid Grid.Row="0" Margin="12,10,8,6" ColumnDefinitions="Auto,*,Auto,Auto">
+                <Grid Grid.Row="0" Margin="12,10,8,6" ColumnDefinitions="Auto,*,Auto,Auto,Auto">
                     <PathIcon Data="{StaticResource IconSftp}" Width="15" Height="15" Foreground="{DynamicResource AccentBrush}" />
                     <TextBlock Grid.Column="1" Text="SFTP 文件" Margin="8,0" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                    <Button Grid.Column="2" Classes="icon tiny" Click="OnSftpRefreshClick" ToolTip.Tip="刷新">
+                    <ToggleButton x:Name="SftpFollowButton"
+                                  Grid.Column="2"
+                                  Classes="pill"
+                                  Content="跟随终端目录"
+                                  IsChecked="True"
+                                  Margin="0,0,4,0"
+                                  VerticalAlignment="Center"
+                                  Click="OnSftpFollowClick"
+                                  ToolTip.Tip="开启后，终端里 cd 到新目录时 SFTP 面板自动切换过去" />
+                    <Button Grid.Column="3" Classes="icon tiny" Click="OnSftpRefreshClick" ToolTip.Tip="刷新">
                         <PathIcon Data="{StaticResource IconRefresh}" Width="13" Height="13" />
                     </Button>
-                    <Button Grid.Column="3" Classes="icon tiny" Click="OnSftpCloseClick" ToolTip.Tip="关闭面板">
+                    <Button Grid.Column="4" Classes="icon tiny" Click="OnSftpCloseClick" ToolTip.Tip="关闭面板">
                         <PathIcon Data="{StaticResource IconClose}" Width="12" Height="12" />
                     </Button>
                 </Grid>

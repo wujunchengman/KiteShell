@@ -20,9 +20,9 @@
 ### 终端
 
 - 多标签页，每个标签独立会话，支持断线重连与手动重连
-- 自绘终端控件：256 色 / TrueColor、ANSI 转义序列解析、备用屏幕缓冲区
+- 终端基于 **SvcSystems.UI.Terminal**（底层为 XTerm.NET，xterm.js 的 .NET 移植）：256 色 / TrueColor、备用屏幕、宽字符与组合字符、Sixel / Kitty 图形、鼠标上报
 - 5000 行滚动历史，支持鼠标滚轮、拖动滚动条、`Shift+PageUp/PageDown`
-- 鼠标框选、双击选词、`Ctrl+Shift+C / V` 复制粘贴
+- 鼠标框选、双击选词、三击选行、`Ctrl+Shift+C / V` 复制粘贴
 - 中文宽字符与输入法（IME）候选框定位
 - `Ctrl+Shift+= / -` 调整字号，`Ctrl+Shift+0` 恢复默认
 
@@ -30,6 +30,7 @@
 
 - 与终端使用独立连接，互不阻塞
 - 浏览目录、路径跳转、上级目录、刷新
+- **跟随终端目录**：面板顶部可开关；连接时自动为 bash / zsh / fish 注入会话级 OSC 7 上报脚本（只作用于本次会话，不改远端文件），在终端里 `cd` 后 SFTP 自动切到同一目录
 - 支持从文件管理器**拖拽文件或文件夹上传**，远端目录自动创建
 - 下载、新建目录、重命名、删除
 
@@ -125,8 +126,7 @@ dotnet publish KiteShell.csproj -c Release -r win-x64 --self-contained -o publis
 ```
 KiteShell/
 ├── Models/          # 会话节点、远端文件项、快捷命令等数据模型
-├── Services/        # 会话存储、SSH/SFTP、主机指纹、加密、ssh config 导入
-├── Terminal/        # ANSI 解析、终端缓冲区、终端控件、按键编码
+├── Services/        # 会话存储、SSH/SFTP、shell 目录上报注入、主机指纹、加密、ssh config 导入
 ├── ViewModels/      # 会话树节点视图模型
 ├── Views/           # 标签页、会话编辑、主机指纹与输入弹窗
 ├── MainWindow.axaml # 主界面：会话树 + 标签终端 + 状态栏
@@ -138,6 +138,7 @@ KiteShell/
 
 - [.NET 10](https://dotnet.microsoft.com/) + C#
 - [Avalonia 12](https://avaloniaui.net/)（Fluent 主题、Inter 字体、Wayland 后端）
+- [SvcSystems.UI.Terminal](https://github.com/IvanJosipovic/SvcSystems.UI.Terminal) + [XTerm.NET](https://github.com/tomlm/XTerm.NET) 提供终端仿真与原生 Avalonia 终端控件
 - [SSH.NET](https://github.com/sshnet/SSH.NET) 提供 SSH / SFTP 能力
 - `System.Text.Json` 源生成序列化，兼容 Native AOT
 

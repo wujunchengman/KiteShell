@@ -1,6 +1,7 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:KiteShell.ViewModels"
+             xmlns:terminal="using:SvcSystems.UI.Terminal"
              x:Class="KiteShell.App"
              RequestedThemeVariant="Dark">
 
@@ -36,6 +37,24 @@
             <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}" />
             <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource DangerColor}" />
 
+            <!-- 终端调色板：沿用 One Dark 配色，覆盖 SvcSystems 终端主题的 0-15 号色。 -->
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor0" Color="#12141C" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor1" Color="#E06C75" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor2" Color="#98C379" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor3" Color="#E5C07B" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor4" Color="#61AFEF" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor5" Color="#C678DD" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor6" Color="#56B6C2" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor7" Color="#C8CCD4" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor8" Color="#5C6370" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor9" Color="#FF7B86" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor10" Color="#B5E890" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor11" Color="#FFD68A" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor12" Color="#7CC4FF" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor13" Color="#DFA6FF" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor14" Color="#7FE3EA" />
+            <SolidColorBrush x:Key="SvcSystems.UI.TerminalColor15" Color="#C9D1D9" />
+
             <StreamGeometry x:Key="IconTerminal">M3 4h18a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M5.8 8.2 8.8 11.2 5.8 14.2 7.2 15.6 11.6 11.2 7.2 6.8z M12 14.8h6v-1.8h-6z</StreamGeometry>
             <StreamGeometry x:Key="IconServer">M4 3h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M4 13h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z M6 6h2v2H6z M6 16h2v2H6z</StreamGeometry>
             <StreamGeometry x:Key="IconFolder">M3 5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z</StreamGeometry>
@@ -57,6 +76,30 @@
 
     <Application.Styles>
         <FluentTheme />
+        <terminal:TerminalTheme />
+
+        <Style Selector="ToggleButton.pill">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="8,2" />
+            <Setter Property="MinHeight" Value="22" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+        </Style>
+
+        <Style Selector="ToggleButton.pill:checked /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#334C8DFF" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+        </Style>
+
+        <Style Selector="ToggleButton.pill:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#554C8DFF" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+        </Style>
 
         <Style Selector="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />

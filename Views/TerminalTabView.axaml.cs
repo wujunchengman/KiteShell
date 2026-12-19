@@ -8,12 +8,15 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using KiteShell.Models;
 using KiteShell.Services;
 using Renci.SshNet.Common;
+using SvcSystems.UI.Terminal;
+using XTerm.Events;
 
 namespace KiteShell.Views;
 
@@ -31,6 +34,9 @@ public partial class TerminalTabView : UserControl
     private readonly SolidColorBrush _warningBrush = NewBrush("#D29922");
     private readonly SolidColorBrush _successBrush = NewBrush("#3FB950");
     private readonly SolidColorBrush _dangerBrush = NewBrush("#F85149");
+    private readonly object _rxGate = new();
+    private readonly List<byte> _rxPending = new();
+    private readonly SemaphoreSlim _sftpLoadLock = new(1, 1);
 
     private SessionNode _profile = new();
     private SessionSecrets _secrets = new();
@@ -39,19 +45,30 @@ public partial class TerminalTabView : UserControl
     private SshSession? _session;
     private SftpService? _sftp;
     private CancellationTokenSource? _connectCts;
+    private TerminalControlModel? _terminalModel;
+    private InjectedEchoFilter? _echoFilter;
+    private bool _shellIntegrationEnabled;
     private bool _sftpVisible;
     private bool _sftpBusy;
+    private bool _sftpEnsuring;
+    private bool _sftpListed;
+    private bool _pendingFollow;
+    private bool _followEnabled = true;
     private bool _closing;
     private bool _connecting;
     private string _sftpPath = "/";
     private string _terminalSize = "80 × 24";
+    private string? _terminalCwd;
+    private int _followVersion;
+    private int _rxScheduled;
+    private int _terminalColumns;
+    private int _terminalRows;
 
     public TerminalTabView()
     {
         InitializeComponent();
-        Terminal.UserInput += OnTerminalUserInput;
-        Terminal.Resized += OnTerminalResized;
-        Terminal.TitleChanged += title => TitleChanged?.Invoke(this, title);
+        ResetTerminalModel();
+        Terminal.AddHandler(InputElement.KeyDownEvent, OnTerminalPreviewKeyDown, RoutingStrategies.Tunnel);
 
         DragDrop.SetAllowDrop(SftpPanel, true);
         DragDrop.SetAllowDrop(SftpList, true);
@@ -112,7 +129,14 @@ public partial class TerminalTabView : UserControl
         _connecting = true;
         _closing = false;
         DisconnectSession(updateState: false);
-        Terminal.ResetTerminal();
+        ResetTerminalModel();
+        ResetSftpConnection();
+        _terminalCwd = null;
+        _shellIntegrationEnabled = false;
+        _terminalColumns = 0;
+        _terminalRows = 0;
+        Interlocked.Increment(ref _followVersion);
+        _pendingFollow = false;
         DisconnectedBanner.IsVisible = false;
         SetConnectingOverlay(true);
         UpdateState(TerminalConnectionState.Connecting, "连接中...");
@@ -120,7 +144,7 @@ public partial class TerminalTabView : UserControl
         var cts = new CancellationTokenSource();
         _connectCts = cts;
         var session = new SshSession();
-        session.TextReceived += HandleSessionText;
+        session.BytesReceived += HandleSessionBytes;
         session.Closed += HandleSessionClosed;
         _session = session;
 
@@ -128,8 +152,8 @@ public partial class TerminalTabView : UserControl
         {
             var interaction = CreateInteraction();
             var settings = ConnectionSettings.FromProfile(_profile);
-            var columns = (uint)Math.Max(2, Terminal.Buffer.Columns);
-            var rows = (uint)Math.Max(2, Terminal.Buffer.Rows);
+            var columns = (uint)Math.Max(2, _terminalModel?.Terminal.Cols ?? 80);
+            var rows = (uint)Math.Max(2, _terminalModel?.Terminal.Rows ?? 24);
             await session.ConnectAsync(settings, interaction, columns, rows);
 
             if (cts.IsCancellationRequested || !ReferenceEquals(_session, session))
@@ -139,16 +163,23 @@ public partial class TerminalTabView : UserControl
             }
 
             _secrets = interaction.Secrets;
-            UpdateState(TerminalConnectionState.Connected, "已连接");
 
             // 连接期间窗口可能已重排，若行列数变化则补发，避免 pty 与实际网格不一致导致换行错位。
-            var latestColumns = (uint)Math.Max(2, Terminal.Buffer.Columns);
-            var latestRows = (uint)Math.Max(2, Terminal.Buffer.Rows);
+            var latestColumns = (uint)Math.Max(2, _terminalModel?.Terminal.Cols ?? 80);
+            var latestRows = (uint)Math.Max(2, _terminalModel?.Terminal.Rows ?? 24);
             if (latestColumns != columns || latestRows != rows)
             {
                 session.Resize(latestColumns, latestRows);
             }
 
+            // 在显示“已连接”之前完成 shell 集成注入，此时覆盖层仍在、用户无法输入，避免注入命令与用户输入串行。
+            await TryEnableShellIntegrationAsync(session, cts.Token);
+            if (cts.IsCancellationRequested || !ReferenceEquals(_session, session))
+            {
+                return;
+            }
+
+            UpdateState(TerminalConnectionState.Connected, "已连接");
             Terminal.Focus();
             _owner.NotifySessionConnected(_profile);
         }
@@ -159,7 +190,7 @@ public partial class TerminalTabView : UserControl
                 _session = null;
             }
 
-            session.TextReceived -= HandleSessionText;
+            session.BytesReceived -= HandleSessionBytes;
             session.Closed -= HandleSessionClosed;
             session.Dispose();
 
@@ -169,7 +200,7 @@ public partial class TerminalTabView : UserControl
             }
 
             var message = DescribeError(ex);
-            Terminal.AppendLocalLine($"\u001B[31m连接失败：{message}\u001B[0m");
+            AppendLocalLine($"\u001B[31m连接失败：{message}\u001B[0m");
             UpdateState(TerminalConnectionState.Failed, "连接失败");
         }
         finally
@@ -199,26 +230,288 @@ public partial class TerminalTabView : UserControl
         }
 
         DisconnectSession(updateState: false);
+        ResetSftpConnection();
+    }
+
+    private void ResetSftpConnection()
+    {
         _sftp?.Dispose();
         _sftp = null;
+        _sftpListed = false;
     }
 
     public void SendSnippet(Snippet snippet)
     {
-        Terminal.SendTextToSession(snippet.Command, snippet.AppendEnter);
+        if (_session is not { IsConnected: true })
+        {
+            return;
+        }
+
+        _session.Send(snippet.AppendEnter ? snippet.Command + "\r" : snippet.Command);
+        Terminal.Focus();
     }
 
     public void FocusTerminal() => Terminal.Focus();
 
-    private void HandleSessionText(object? sender, string text)
+    private void ResetTerminalModel()
     {
-        Dispatcher.UIThread.Post(() =>
+        var old = _terminalModel;
+        if (old is not null)
         {
-            if (!_closing && ReferenceEquals(sender, _session))
-            {
-                Terminal.Feed(text);
-            }
+            old.UserInput -= OnTerminalUserInput;
+            old.SizeChanged -= OnTerminalSizeChanged;
+            old.Terminal.TitleChanged -= OnTerminalTitleChanged;
+            old.Terminal.Engine.DirectoryChanged -= OnTerminalDirectoryChanged;
+        }
+
+        var model = new TerminalControlModel(new TerminalOptions
+        {
+            Cols = 80,
+            Rows = 24,
+            Scrollback = 5000,
+            ReflowOnResize = true,
+            TermName = "xterm-256color",
         });
+        model.UserInput += OnTerminalUserInput;
+        model.SizeChanged += OnTerminalSizeChanged;
+        model.Terminal.TitleChanged += OnTerminalTitleChanged;
+        model.Terminal.Engine.DirectoryChanged += OnTerminalDirectoryChanged;
+        _terminalModel = model;
+        Terminal.Model = model;
+        old?.Dispose();
+
+        lock (_rxGate)
+        {
+            _rxPending.Clear();
+        }
+
+        _echoFilter = null;
+    }
+
+    private void AppendLocalLine(string text)
+    {
+        _terminalModel?.Feed(text + "\r\n");
+    }
+
+    private void OnTerminalUserInput(object? sender, TerminalUserInputEventArgs e)
+    {
+        if (!ReferenceEquals(sender, _terminalModel) || e.Data.IsEmpty)
+        {
+            return;
+        }
+
+        _session?.Send(e.Data.Span);
+    }
+
+    /// <summary>
+    /// 终端控件本身不带应用级快捷键（复制粘贴、缩放字号、翻页），
+    /// 在隧道阶段拦截，避免被当成普通按键发给远端。
+    /// </summary>
+    private void OnTerminalPreviewKeyDown(object? sender, KeyEventArgs e)
+    {
+        var control = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+
+        if (control && !shift && e.Key == Key.Insert)
+        {
+            _ = Terminal.CopySelectionAsync();
+            e.Handled = true;
+            return;
+        }
+
+        if (control && shift)
+        {
+            switch (e.Key)
+            {
+                case Key.C:
+                case Key.Insert:
+                    _ = Terminal.CopySelectionAsync();
+                    e.Handled = true;
+                    return;
+                case Key.V:
+                    _ = Terminal.PasteFromClipboardAsync();
+                    e.Handled = true;
+                    return;
+                case Key.OemPlus:
+                case Key.Add:
+                    AdjustTerminalFontSize(1);
+                    e.Handled = true;
+                    return;
+                case Key.OemMinus:
+                case Key.Subtract:
+                    AdjustTerminalFontSize(-1);
+                    e.Handled = true;
+                    return;
+                case Key.D0:
+                case Key.NumPad0:
+                    Terminal.FontSize = 14;
+                    e.Handled = true;
+                    return;
+                case Key.Home:
+                    _terminalModel?.ScrollToYDisp(0);
+                    e.Handled = true;
+                    return;
+                case Key.End:
+                    if (_terminalModel is { } model)
+                    {
+                        model.ScrollToYDisp(model.MaxScrollback);
+                    }
+
+                    e.Handled = true;
+                    return;
+            }
+        }
+        else if (!control && shift)
+        {
+            switch (e.Key)
+            {
+                case Key.Insert:
+                    _ = Terminal.PasteFromClipboardAsync();
+                    e.Handled = true;
+                    return;
+                case Key.PageUp:
+                    _terminalModel?.PageUp();
+                    e.Handled = true;
+                    return;
+                case Key.PageDown:
+                    _terminalModel?.PageDown();
+                    e.Handled = true;
+                    return;
+            }
+        }
+    }
+
+    private void AdjustTerminalFontSize(double delta)
+    {
+        Terminal.FontSize = Math.Clamp(Terminal.FontSize + delta, 8, 40);
+    }
+
+    private void OnTerminalSizeChanged(object? sender, TerminalSizeChangedEventArgs e)
+    {
+        if (!ReferenceEquals(sender, _terminalModel))
+        {
+            return;
+        }
+
+        var columns = Math.Max(2, e.Cols);
+        var rows = Math.Max(2, e.Rows);
+        _terminalSize = $"{columns} × {rows}";
+        SizeText.Text = _terminalSize;
+
+        if (columns != _terminalColumns || rows != _terminalRows)
+        {
+            _terminalColumns = columns;
+            _terminalRows = rows;
+            _session?.Resize((uint)columns, (uint)rows);
+        }
+
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnTerminalTitleChanged(object? sender, TitleChangedEventArgs e)
+    {
+        if (sender is not null && _terminalModel is not null && !ReferenceEquals(sender, _terminalModel.Terminal))
+        {
+            return;
+        }
+
+        TitleChanged?.Invoke(this, e.Title);
+    }
+
+    private void OnTerminalDirectoryChanged(object? sender, TerminalEvents.DirectoryChangeEventArgs e)
+    {
+        if (sender is XTerm.Terminal terminal && !ReferenceEquals(terminal, _terminalModel?.Terminal.Engine))
+        {
+            return;
+        }
+
+        HandleRemoteDirectoryChanged(e.Directory);
+    }
+
+    private async Task TryEnableShellIntegrationAsync(SshSession session, CancellationToken token)
+    {
+        string? shellPath;
+        try
+        {
+            shellPath = await session.GetLoginShellAsync().WaitAsync(TimeSpan.FromSeconds(5), token);
+        }
+        catch
+        {
+            // 查询 shell 失败不阻止连接，只是不启用目录跟随。
+            return;
+        }
+
+        if (token.IsCancellationRequested || !ReferenceEquals(session, _session) || !session.IsConnected)
+        {
+            return;
+        }
+
+        var hook = ShellIntegration.BuildHook(shellPath);
+        if (hook is null)
+        {
+            return;
+        }
+
+        // 注入命令会先被 PTY 回显；过滤器在输出进终端前把回显剥掉。
+        _echoFilter = new InjectedEchoFilter(hook);
+        _shellIntegrationEnabled = true;
+        session.Send(hook + "\r");
+    }
+
+    /// <summary>
+    /// SSH 读取线程回调：只做入队与合并调度，真正的终端解析全部在 UI 线程执行。
+    /// </summary>
+    private void HandleSessionBytes(byte[] data)
+    {
+        if (data.Length == 0)
+        {
+            return;
+        }
+
+        lock (_rxGate)
+        {
+            _rxPending.AddRange(data);
+        }
+
+        if (Interlocked.Exchange(ref _rxScheduled, 1) == 0)
+        {
+            Dispatcher.UIThread.Post(DrainSessionBytes);
+        }
+    }
+
+    private void DrainSessionBytes()
+    {
+        Interlocked.Exchange(ref _rxScheduled, 0);
+        byte[] batch;
+        lock (_rxGate)
+        {
+            if (_rxPending.Count == 0)
+            {
+                return;
+            }
+
+            batch = _rxPending.ToArray();
+            _rxPending.Clear();
+        }
+
+        var model = _terminalModel;
+        if (_closing || model is null)
+        {
+            return;
+        }
+
+        if (_echoFilter is { } filter)
+        {
+            var filtered = filter.Process(batch);
+            if (filtered.Length > 0)
+            {
+                model.Feed(filtered, filtered.Length);
+            }
+        }
+        else
+        {
+            model.Feed(batch, batch.Length);
+        }
     }
 
     private void HandleSessionClosed(object? sender, string reason)
@@ -231,7 +524,7 @@ public partial class TerminalTabView : UserControl
             }
 
             DisconnectSession(updateState: false);
-            Terminal.AppendLocalLine($"\r\n\u001B[38;5;244m{reason}\u001B[0m");
+            AppendLocalLine($"\r\n\u001B[38;5;244m{reason}\u001B[0m");
             UpdateState(TerminalConnectionState.Disconnected, "连接已断开");
             DisconnectedText.Text = reason;
             DisconnectedBanner.IsVisible = true;
@@ -244,9 +537,17 @@ public partial class TerminalTabView : UserControl
         _session = null;
         if (session is not null)
         {
-            session.TextReceived -= HandleSessionText;
+            session.BytesReceived -= HandleSessionBytes;
             session.Closed -= HandleSessionClosed;
             session.Dispose();
+        }
+
+        Interlocked.Increment(ref _followVersion);
+        _pendingFollow = false;
+        _echoFilter = null;
+        lock (_rxGate)
+        {
+            _rxPending.Clear();
         }
 
         if (updateState)
@@ -283,19 +584,6 @@ public partial class TerminalTabView : UserControl
         });
 
         return completion.Task.GetAwaiter().GetResult();
-    }
-
-    private void OnTerminalUserInput(string text)
-    {
-        _session?.Send(text);
-    }
-
-    private void OnTerminalResized(int columns, int rows)
-    {
-        _terminalSize = $"{columns} × {rows}";
-        SizeText.Text = _terminalSize;
-        _session?.Resize((uint)columns, (uint)rows);
-        StatusChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void UpdateState(TerminalConnectionState state, string message)
@@ -343,7 +631,7 @@ public partial class TerminalTabView : UserControl
 
         SetConnectingOverlay(false);
         DisconnectSession(updateState: false);
-        Terminal.AppendLocalLine("\u001B[38;5;244m已取消连接。\u001B[0m");
+        AppendLocalLine("\u001B[38;5;244m已取消连接。\u001B[0m");
         UpdateState(TerminalConnectionState.Disconnected, "已取消连接");
         ReconnectButton.IsEnabled = true;
     }
@@ -355,7 +643,7 @@ public partial class TerminalTabView : UserControl
 
     private void OnClearClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
-        Terminal.ResetTerminal();
+        ResetTerminalModel();
         Terminal.Focus();
     }
 
@@ -382,18 +670,118 @@ public partial class TerminalTabView : UserControl
         if (!visible)
         {
             HideSftpDropOverlay();
+            return;
         }
 
-        if (visible)
+        if (string.IsNullOrEmpty(SftpPathBox.Text))
         {
-            if (string.IsNullOrEmpty(SftpPathBox.Text))
-            {
-                SftpPathBox.Text = _sftpPath;
-                SftpPathHint.Text = _sftpPath;
-            }
-
-            _ = EnsureSftpAsync();
+            SftpPathBox.Text = _sftpPath;
+            SftpPathHint.Text = _sftpPath;
         }
+
+        _ = EnsureSftpAsync();
+    }
+
+    private void OnSftpFollowClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        _followEnabled = SftpFollowButton.IsChecked == true;
+        if (!_followEnabled)
+        {
+            _pendingFollow = false;
+            Interlocked.Increment(ref _followVersion);
+            SftpStatusText.Text = "已关闭目录跟随";
+            return;
+        }
+
+        if (_terminalCwd is null)
+        {
+            SftpStatusText.Text = _shellIntegrationEnabled
+                ? "已开启目录跟随，等待终端上报目录"
+                : "当前远端 shell 不支持自动跟随（支持 bash / zsh / fish）";
+            return;
+        }
+
+        RequestFollow();
+    }
+
+    /// <summary>
+    /// 终端通过 OSC 7 上报新的工作目录。XTerm.NET 在 Feed 所在的 UI 线程触发该回调。
+    /// </summary>
+    private void HandleRemoteDirectoryChanged(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return;
+        }
+
+        directory = directory.Trim();
+        if (directory[0] != '/')
+        {
+            return;
+        }
+
+        if (directory.Length > 1)
+        {
+            directory = directory.TrimEnd('/');
+        }
+
+        _terminalCwd = directory;
+        RequestFollow();
+    }
+
+    private void RequestFollow()
+    {
+        if (!_followEnabled || !_sftpVisible || _closing)
+        {
+            return;
+        }
+
+        if (State != TerminalConnectionState.Connected || string.IsNullOrEmpty(_terminalCwd))
+        {
+            return;
+        }
+
+        var version = Interlocked.Increment(ref _followVersion);
+        _ = FollowRemoteDirectoryAsync(version);
+    }
+
+    private async Task FollowRemoteDirectoryAsync(int version)
+    {
+        if (_closing || !_followEnabled || !_sftpVisible)
+        {
+            return;
+        }
+
+        if (State != TerminalConnectionState.Connected || _session is not { IsConnected: true })
+        {
+            return;
+        }
+
+        if (version != Volatile.Read(ref _followVersion))
+        {
+            return;
+        }
+
+        var target = _terminalCwd;
+        if (string.IsNullOrEmpty(target))
+        {
+            return;
+        }
+
+        if (_sftp is not { IsConnected: true })
+        {
+            await EnsureSftpAsync();
+            return;
+        }
+
+        if (_sftpBusy || _sftpEnsuring)
+        {
+            // 正在上传/删除或连接 SFTP，等它结束后再跟随到最新的终端目录。
+            _pendingFollow = true;
+            return;
+        }
+
+        await LoadSftpPathAsync(target, followVersion: version);
     }
 
     private async Task EnsureSftpAsync()
@@ -404,38 +792,79 @@ public partial class TerminalTabView : UserControl
             return;
         }
 
-        if (_sftp is not null && _sftp.IsConnected)
+        if (_sftpEnsuring)
         {
-            await LoadSftpPathAsync(_sftpPath);
             return;
         }
 
-        SetSftpBusy(true);
-        SftpStatusText.Text = "正在连接 SFTP...";
-        try
+        if (_sftp is not { IsConnected: true })
         {
-            _sftp ??= new SftpService();
-            var interaction = CreateInteraction();
-            await _sftp.ConnectAsync(ConnectionSettings.FromProfile(_profile), interaction);
-            _secrets = interaction.Secrets;
-            _sftpPath = _sftp.HomePath;
+            _sftpEnsuring = true;
+            SftpStatusText.Text = "正在连接 SFTP...";
+            SetSftpBusy(true);
+            var connected = false;
+            try
+            {
+                _sftp ??= new SftpService();
+                var interaction = CreateInteraction();
+                await _sftp.ConnectAsync(ConnectionSettings.FromProfile(_profile), interaction);
+                _secrets = interaction.Secrets;
+                _sftpPath = _sftp.HomePath;
+                _sftpListed = false;
+                connected = true;
+            }
+            catch (Exception ex)
+            {
+                SftpStatusText.Text = "SFTP 连接失败：" + DescribeError(ex);
+            }
+            finally
+            {
+                _sftpEnsuring = false;
+                _pendingFollow = false;
+                SetSftpBusy(false);
+            }
+
+            if (!connected)
+            {
+                return;
+            }
+        }
+
+        var followTarget = _followEnabled && !string.IsNullOrEmpty(_terminalCwd) ? _terminalCwd : null;
+        if (followTarget is not null)
+        {
+            var version = Interlocked.Increment(ref _followVersion);
+            var loaded = await LoadSftpPathAsync(followTarget, followVersion: version);
+            if (!loaded
+                && version == Volatile.Read(ref _followVersion)
+                && !string.Equals(followTarget, _sftpPath, StringComparison.Ordinal))
+            {
+                // 终端目录不可列出（无权限/已删除/是软链等）时退回当前目录，保持面板可用。
+                await LoadSftpPathAsync(_sftpPath);
+            }
+        }
+        else
+        {
             await LoadSftpPathAsync(_sftpPath);
-        }
-        catch (Exception ex)
-        {
-            SftpStatusText.Text = "SFTP 连接失败：" + DescribeError(ex);
-        }
-        finally
-        {
-            SetSftpBusy(false);
         }
     }
 
-    private async Task LoadSftpPathAsync(string input, bool manageBusy = true)
+    /// <summary>
+    /// 读取并展示远端目录。<paramref name="followVersion"/> 非 0 表示“跟随终端目录”请求：
+    /// 过期版本会被丢弃，避免慢请求把面板拉回旧目录；目录未变化时不重复拉取。
+    /// </summary>
+    private async Task<bool> LoadSftpPathAsync(string input, bool manageBusy = true, int followVersion = 0)
     {
-        if (_sftp is not { IsConnected: true })
+        var sftp = _sftp;
+        if (sftp is not { IsConnected: true })
         {
-            return;
+            return false;
+        }
+
+        var normalized = sftp.NormalizePath(_sftpPath, input);
+        if (followVersion != 0 && _sftpListed && string.Equals(normalized, _sftpPath, StringComparison.Ordinal))
+        {
+            return true;
         }
 
         if (manageBusy)
@@ -445,17 +874,46 @@ public partial class TerminalTabView : UserControl
 
         try
         {
-            var normalized = _sftp.NormalizePath(_sftpPath, input);
-            var entries = await _sftp.ListAsync(normalized);
-            _sftpPath = normalized;
-            SftpPathBox.Text = normalized;
-            SftpPathHint.Text = normalized;
-            SftpList.ItemsSource = entries;
-            SftpStatusText.Text = $"可拖拽上传 · {entries.Count} 项";
-        }
-        catch (Exception ex)
-        {
-            SftpStatusText.Text = "读取目录失败：" + DescribeError(ex);
+            await _sftpLoadLock.WaitAsync();
+            try
+            {
+                if (followVersion != 0 && followVersion != Volatile.Read(ref _followVersion))
+                {
+                    return false;
+                }
+
+                if (!sftp.IsConnected)
+                {
+                    return false;
+                }
+
+                var entries = await sftp.ListAsync(normalized);
+                if (followVersion != 0 && followVersion != Volatile.Read(ref _followVersion))
+                {
+                    return false;
+                }
+
+                _sftpPath = normalized;
+                _sftpListed = true;
+                SftpPathBox.Text = normalized;
+                SftpPathHint.Text = normalized;
+                SftpList.ItemsSource = entries;
+                SftpStatusText.Text = $"可拖拽上传 · {entries.Count} 项";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (followVersion == 0 || followVersion == Volatile.Read(ref _followVersion))
+                {
+                    SftpStatusText.Text = (followVersion != 0 ? "无法跟随终端目录：" : "读取目录失败：") + DescribeError(ex);
+                }
+
+                return false;
+            }
+            finally
+            {
+                _sftpLoadLock.Release();
+            }
         }
         finally
         {
@@ -468,9 +926,16 @@ public partial class TerminalTabView : UserControl
 
     private void SetSftpBusy(bool busy)
     {
+        var wasBusy = _sftpBusy;
         _sftpBusy = busy;
         SftpProgress.IsVisible = busy;
         SftpProgress.IsIndeterminate = busy;
+
+        if (wasBusy && !busy && _pendingFollow)
+        {
+            _pendingFollow = false;
+            RequestFollow();
+        }
     }
 
     private void OnSftpDragEnter(object? sender, DragEventArgs e) => UpdateSftpDragState(e);

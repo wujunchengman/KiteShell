@@ -9,7 +9,7 @@ using Renci.SshNet.Common;
 namespace KiteShell.Services;
 
 /// <summary>
-/// 一条交互式 SSH Shell 通道。输出在后台线程读取并按 UTF-8 增量解码，
+/// 一条交互式 SSH Shell 通道。输出在后台线程读取并按原始字节块抛出，
 /// 写入与窗口调整通过单消费者队列串行化，保证顺序。
 /// </summary>
 public sealed class SshSession : IDisposable
@@ -23,7 +23,10 @@ public sealed class SshSession : IDisposable
     private uint _columns = 80;
     private uint _rows = 24;
 
-    public event EventHandler<string>? TextReceived;
+    /// <summary>
+    /// 后台读取线程上触发，每次携带一块独立拷贝的 UTF-8 字节（终端控制序列可能跨块）。
+    /// </summary>
+    public event Action<byte[]>? BytesReceived;
 
     public event EventHandler<string>? Closed;
 
@@ -53,6 +56,16 @@ public sealed class SshSession : IDisposable
 
     public bool Send(string text)
     {
+        return SendBytes(Encoding.UTF8.GetBytes(text));
+    }
+
+    public bool Send(ReadOnlySpan<byte> data)
+    {
+        return SendBytes(data.ToArray());
+    }
+
+    private bool SendBytes(byte[] payload)
+    {
         lock (_gate)
         {
             if (_outbox is null || _cts?.IsCancellationRequested != false)
@@ -60,8 +73,42 @@ public sealed class SshSession : IDisposable
                 return false;
             }
 
-            return _outbox.Writer.TryWrite(OutboundMessage.FromText(text));
+            return _outbox.Writer.TryWrite(OutboundMessage.FromData(payload));
         }
+    }
+
+    /// <summary>
+    /// 通过独立 exec 通道查询远端登录 shell 的路径（不污染交互终端的屏幕）。
+    /// 查询失败、超时或不是 POSIX shell 时返回 null。
+    /// </summary>
+    public Task<string?> GetLoginShellAsync()
+    {
+        SshClient? client;
+        lock (_gate)
+        {
+            client = _client;
+        }
+
+        if (client is null || !client.IsConnected)
+        {
+            return Task.FromResult<string?>(null);
+        }
+
+        return Task.Run(() =>
+        {
+            try
+            {
+                using var command = client.RunCommand(
+                    "sh -c 's=$(echo \"$SHELL\"); [ -n \"$s\" ] || s=$(getent passwd \"$(id -un)\" 2>/dev/null | cut -d: -f7); printf \"%s\" \"$s\"'");
+                command.CommandTimeout = TimeSpan.FromSeconds(5);
+                var output = command.Execute()?.Trim();
+                return command.ExitStatus == 0 && !string.IsNullOrEmpty(output) ? output : null;
+            }
+            catch
+            {
+                return null;
+            }
+        });
     }
 
     public void Resize(uint columns, uint rows)
@@ -195,7 +242,7 @@ public sealed class SshSession : IDisposable
 
             if (!string.IsNullOrWhiteSpace(settings.StartupCommand))
             {
-                outbox.Writer.TryWrite(OutboundMessage.FromText(settings.StartupCommand + "\r"));
+                outbox.Writer.TryWrite(OutboundMessage.FromData(Encoding.UTF8.GetBytes(settings.StartupCommand + "\r")));
             }
 
             _ = Task.Run(() => ReadLoop(stream, cts.Token));
@@ -220,9 +267,7 @@ public sealed class SshSession : IDisposable
 
     private void ReadLoop(ShellStream stream, CancellationToken token)
     {
-        var decoder = Encoding.UTF8.GetDecoder();
         var buffer = new byte[16 * 1024];
-        var chars = new char[Encoding.UTF8.GetMaxCharCount(buffer.Length)];
         string? closeReason = null;
 
         try
@@ -236,11 +281,7 @@ public sealed class SshSession : IDisposable
                     break;
                 }
 
-                var count = decoder.GetChars(buffer, 0, read, chars, 0);
-                if (count > 0)
-                {
-                    TextReceived?.Invoke(this, new string(chars, 0, count));
-                }
+                BytesReceived?.Invoke(buffer.AsSpan(0, read).ToArray());
             }
         }
         catch (Exception ex)
@@ -268,10 +309,10 @@ public sealed class SshSession : IDisposable
         {
             await foreach (var message in reader.ReadAllAsync(token).ConfigureAwait(false))
             {
-                if (message.Kind == OutboundKind.Text)
+                if (message.Kind == OutboundKind.Data)
                 {
-                    var bytes = Encoding.UTF8.GetBytes(message.Text);
-                    stream.Write(bytes, 0, bytes.Length);
+                    var data = message.Data ?? Array.Empty<byte>();
+                    stream.Write(data, 0, data.Length);
                     stream.Flush();
                 }
                 else
@@ -288,19 +329,19 @@ public sealed class SshSession : IDisposable
 
     private enum OutboundKind
     {
-        Text,
+        Data,
         WindowSize,
     }
 
     private readonly record struct OutboundMessage(
         OutboundKind Kind,
-        string Text,
+        byte[]? Data,
         uint Columns,
         uint Rows)
     {
-        public static OutboundMessage FromText(string text) => new(OutboundKind.Text, text, 0, 0);
+        public static OutboundMessage FromData(byte[] data) => new(OutboundKind.Data, data, 0, 0);
 
         public static OutboundMessage FromSize(uint columns, uint rows) =>
-            new(OutboundKind.WindowSize, string.Empty, columns, rows);
+            new(OutboundKind.WindowSize, null, columns, rows);
     }
 }
