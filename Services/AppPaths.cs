@@ -17,6 +17,8 @@ public static class AppPaths
 
     public static string SnippetsFile => Path.Combine(DataDirectory, "snippets.json");
 
+    public static string SettingsFile => Path.Combine(DataDirectory, "settings.json");
+
     public static string EnsureDataDirectory()
     {
         Directory.CreateDirectory(DataDirectory);

@@ -46,7 +46,11 @@ public static class SshConnectionFactory
         };
         methods.Add(keyboardInteractive);
 
-        var connectionInfo = new ConnectionInfo(settings.Host, settings.Port, settings.Username, methods.ToArray())
+        var connectionInfo = new ConnectionInfo(
+            settings.EffectiveHost,
+            settings.EffectivePort,
+            settings.Username,
+            methods.ToArray())
         {
             Timeout = TimeSpan.FromSeconds(20),
         };
@@ -197,8 +201,21 @@ public sealed record ConnectionSettings(
     string Username,
     SshAuthMethod AuthMethod,
     string? PrivateKeyPath,
-    string? StartupCommand)
+    string? StartupCommand,
+    string? ConnectHost = null,
+    int? ConnectPort = null)
 {
+    /// <summary>实际建立 TCP 连接使用的地址（经跳板机时为本地转发端口），主机指纹仍按 Host/Port 校验。</summary>
+    public string EffectiveHost => string.IsNullOrEmpty(ConnectHost) ? Host : ConnectHost;
+
+    public int EffectivePort => ConnectPort ?? Port;
+
+    public ConnectionSettings WithEndpoint(string host, int port) => this with
+    {
+        ConnectHost = host,
+        ConnectPort = port,
+    };
+
     public static ConnectionSettings FromProfile(SessionNode profile) => new(
         profile.Host.Trim(),
         profile.Port,

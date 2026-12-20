@@ -72,10 +72,19 @@
                 </Border>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <ToggleButton x:Name="BroadcastButton"
+                                  Classes="pill warn"
+                                  Content="同步输入"
+                                  Margin="0,0,6,0"
+                                  Click="OnBroadcastClick"
+                                  ToolTip.Tip="开启后，在任意终端输入的内容会同时发送到其它已连接的终端标签" />
+                    <Button Classes="icon" Click="OnSettingsClick" ToolTip.Tip="设置">
+                        <PathIcon Data="{StaticResource IconSettings}" Width="16" Height="16" />
+                    </Button>
                     <Button Classes="icon" Click="OnNewSessionClick" ToolTip.Tip="新建会话（Ctrl+Shift+N）">
                         <PathIcon Data="{StaticResource IconPlus}" Width="16" Height="16" />
                     </Button>
-                    <Button Classes="icon" Click="OnNewFolderClick" ToolTip.Tip="新建分组">
+                    <Button Classes="icon" Click="OnNewFolderClick" ToolTip.Tip="新建分组（Ctrl+Shift+G）">
                         <PathIcon Data="{StaticResource IconFolder}" Width="16" Height="16" />
                     </Button>
                 </StackPanel>

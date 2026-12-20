@@ -24,11 +24,14 @@ public partial class MainWindow : Window
     private readonly SnippetStore _snippetStore = new(AppPaths.SnippetsFile);
     private readonly KnownHostsStore _knownHosts = new(AppPaths.KnownHostsFile);
     private readonly SecretProtector _protector = new(AppPaths.SecretKeyFile);
+    private readonly AppSettingsStore _settingsStore = new(AppPaths.SettingsFile);
     private readonly ObservableCollection<SessionNodeViewModel> _tree = new();
     private readonly List<OpenTab> _openTabs = new();
     private readonly SolidColorBrush _mutedBrush = new(Color.Parse("#8B94A7"));
     private SessionNodeViewModel? _selectedNode;
     private bool _initialized;
+    private bool _allowClose;
+    private bool _closeConfirming;
 
     public MainWindow()
     {
@@ -36,6 +39,7 @@ public partial class MainWindow : Window
 
         _store.Load();
         _snippetStore.Load();
+        _settingsStore.Load();
 
         SessionTree.ItemsSource = _tree;
         SnippetList.ItemsSource = _snippetStore.Items;
@@ -45,15 +49,107 @@ public partial class MainWindow : Window
         UpdateStatusBar();
 
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
-        Closing += (_, _) =>
-        {
-            foreach (var tab in _openTabs.ToList())
-            {
-                tab.View.CloseGracefully();
-            }
-        };
+        Closing += OnWindowClosing;
 
         _initialized = true;
+    }
+
+    public AppSettingsStore SettingsStore => _settingsStore;
+
+    public async Task<IReadOnlyList<JumpHop>> ResolveJumpChainAsync(SessionNode target, System.Threading.CancellationToken token)
+    {
+        var chain = new List<JumpHop>();
+        var seen = new HashSet<string>(StringComparer.Ordinal) { target.Id };
+        var current = target;
+        while (!string.IsNullOrEmpty(current.JumpHostId))
+        {
+            token.ThrowIfCancellationRequested();
+            var jumpNode = _store.FindById(current.JumpHostId!);
+            if (jumpNode is null || jumpNode.IsFolder)
+            {
+                throw new InvalidOperationException($"“{current.Name}” 的跳板机会话不存在或已被删除，请重新编辑会话。");
+            }
+
+            if (!seen.Add(jumpNode.Id))
+            {
+                throw new InvalidOperationException("跳板机引用形成了循环，请检查会话配置。");
+            }
+
+            var secrets = await ResolveJumpSecretsAsync(jumpNode);
+            if (secrets is null)
+            {
+                throw new InvalidOperationException("已取消连接：跳板机需要输入密码。");
+            }
+
+            // 离客户端最近的跳板机排在最前面。
+            chain.Insert(0, new JumpHop(jumpNode, secrets));
+            current = jumpNode;
+        }
+
+        return chain;
+    }
+
+    private async Task<SessionSecrets?> ResolveJumpSecretsAsync(SessionNode node)
+    {
+        var secrets = BuildStoredSecrets(node);
+        if (node.Auth == SshAuthMethod.Password && string.IsNullOrEmpty(secrets.Password))
+        {
+            var prompt = await PromptWindow.AskPasswordAsync(
+                this,
+                "输入跳板机密码",
+                $"跳板机：{node.Name}  ({node.Target})",
+                showRemember: false);
+            if (prompt is null)
+            {
+                return null;
+            }
+
+            secrets = secrets with { Password = prompt.Password };
+        }
+
+        return secrets;
+    }
+
+    /// <summary>会话的端口转发规则变更后落盘；未保存到会话树的临时会话忽略。</summary>
+    public void SaveProfile(SessionNode profile)
+    {
+        var stored = _store.FindById(profile.Id);
+        if (stored is null)
+        {
+            return;
+        }
+
+        if (!ReferenceEquals(stored, profile))
+        {
+            // 会话在打开期间被编辑过时，标签页持有的是旧对象；把转发规则合并回存储中的节点。
+            stored.Forwards = profile.Forwards.ConvertAll(rule => rule.Clone());
+        }
+
+        try
+        {
+            _store.Save();
+        }
+        catch
+        {
+            // 保存失败不影响当前会话继续使用。
+        }
+    }
+
+    /// <summary>把某个标签页的输入同步发送到其它已连接会话（同步输入开启时）。</summary>
+    public void BroadcastInput(TerminalTabView source, byte[] data)
+    {
+        if (data.Length == 0 || BroadcastButton.IsChecked != true)
+        {
+            return;
+        }
+
+        foreach (var tab in _openTabs)
+        {
+            if (!ReferenceEquals(tab.View, source) && tab.View.IsConnected)
+            {
+                tab.View.SendRawInput(data);
+            }
+        }
     }
 
     public async Task<HostKeyAction> ShowHostKeyDialogAsync(HostKeyPromptInfo info)
@@ -384,7 +480,8 @@ public partial class MainWindow : Window
             groupPath,
             isNew: true,
             hasStoredPassword: false,
-            hasStoredPassphrase: false);
+            hasStoredPassphrase: false,
+            jumpCandidates: EnumerateSessions(_store.Roots).ToList());
 
         if (await editor.ShowDialog<bool>(this) && editor.Result is { } node)
         {
@@ -436,7 +533,8 @@ public partial class MainWindow : Window
             _store.GetParentGroupPath(node),
             isNew: false,
             hasStoredPassword: !string.IsNullOrEmpty(node.PasswordCipher),
-            hasStoredPassphrase: !string.IsNullOrEmpty(node.PassphraseCipher));
+            hasStoredPassphrase: !string.IsNullOrEmpty(node.PassphraseCipher),
+            jumpCandidates: EnumerateSessions(_store.Roots).ToList());
 
         if (await editor.ShowDialog<bool>(this) && editor.Result is { } updated)
         {
@@ -575,7 +673,7 @@ public partial class MainWindow : Window
     private async Task CreateTabAsync(SessionNode profile, SessionSecrets secrets)
     {
         var view = new TerminalTabView();
-        view.Configure(profile, secrets, this, _knownHosts);
+        view.Configure(profile, secrets, this, _knownHosts, _settingsStore);
 
         var header = CreateTabHeader(view);
         var item = new TabItem
@@ -591,11 +689,100 @@ public partial class MainWindow : Window
         _openTabs.Add(tab);
         view.StatusChanged += OnTabStatusChanged;
         view.TitleChanged += OnTabTitleChanged;
+        view.InputSubmitted += OnTabInputSubmitted;
 
         UpdateWelcome();
         UpdateStatusBar();
         await view.ConnectAsync();
         view.FocusTerminal();
+    }
+
+    private void OnTabInputSubmitted(TerminalTabView source, byte[] data)
+    {
+        BroadcastInput(source, data);
+    }
+
+    private async void OnSettingsClick(object? sender, RoutedEventArgs e)
+    {
+        var dialog = new SettingsWindow();
+        dialog.Load(_settingsStore.Settings.Clone());
+        if (await dialog.ShowDialog<bool>(this) && dialog.Result is { } updated)
+        {
+            try
+            {
+                _settingsStore.Update(updated);
+                SessionHintText.Text = "设置已保存";
+            }
+            catch (Exception ex)
+            {
+                await ShowMessageAsync("设置", "保存设置失败：" + ex.Message);
+            }
+        }
+    }
+
+    private void OnBroadcastClick(object? sender, RoutedEventArgs e)
+    {
+        var enabled = BroadcastButton.IsChecked == true;
+        BroadcastButton.Content = enabled ? "同步输入 · 开" : "同步输入";
+        if (enabled)
+        {
+            var count = _openTabs.Count(tab => tab.View.IsConnected);
+            SessionHintText.Text = count > 1
+                ? $"同步输入已开启：输入会同时发送到 {count} 个已连接会话"
+                : "同步输入已开启：当前只有 1 个已连接会话，打开更多终端后输入会同步发送";
+        }
+        else
+        {
+            SessionHintText.Text = "同步输入已关闭";
+        }
+    }
+
+    private async void OnWindowClosing(object? sender, WindowClosingEventArgs e)
+    {
+        if (_allowClose)
+        {
+            return;
+        }
+
+        var active = _openTabs.Count(tab => tab.View.State is TerminalConnectionState.Connected or TerminalConnectionState.Connecting);
+        if (active == 0)
+        {
+            CloseAllTabsGracefully();
+            return;
+        }
+
+        e.Cancel = true;
+        if (_closeConfirming)
+        {
+            return;
+        }
+
+        _closeConfirming = true;
+        try
+        {
+            if (await ConfirmAsync(
+                    "退出 KiteShell",
+                    $"还有 {active} 个会话处于连接状态，确定要退出吗？",
+                    "退出",
+                    danger: true))
+            {
+                _allowClose = true;
+                CloseAllTabsGracefully();
+                Close();
+            }
+        }
+        finally
+        {
+            _closeConfirming = false;
+        }
+    }
+
+    private void CloseAllTabsGracefully()
+    {
+        foreach (var tab in _openTabs.ToList())
+        {
+            tab.View.CloseGracefully();
+        }
     }
 
     private TabHeader CreateTabHeader(TerminalTabView view)
@@ -688,7 +875,7 @@ public partial class MainWindow : Window
         ToolTip.SetTip(tab.Title, title);
     }
 
-    private void CloseTab(TerminalTabView view)
+    private async void CloseTab(TerminalTabView view)
     {
         var tab = _openTabs.FirstOrDefault(item => item.View == view);
         if (tab is null)
@@ -696,13 +883,29 @@ public partial class MainWindow : Window
             return;
         }
 
-        var wasSelected = ReferenceEquals(SessionTabs.SelectedItem, tab.Item);
+        if (view.State is TerminalConnectionState.Connected or TerminalConnectionState.Connecting)
+        {
+            var name = string.IsNullOrWhiteSpace(view.Profile.Name) ? view.Target : view.Profile.Name;
+            if (!await ConfirmAsync("关闭标签页", $"“{name}” 仍处于连接状态，确定要关闭吗？", "关闭"))
+            {
+                return;
+            }
+        }
+
+        var current = _openTabs.FirstOrDefault(item => item.View == view);
+        if (current is null)
+        {
+            return;
+        }
+
+        var wasSelected = ReferenceEquals(SessionTabs.SelectedItem, current.Item);
         var selectedIndex = SessionTabs.SelectedIndex;
         view.StatusChanged -= OnTabStatusChanged;
         view.TitleChanged -= OnTabTitleChanged;
+        view.InputSubmitted -= OnTabInputSubmitted;
         view.CloseGracefully();
-        SessionTabs.Items.Remove(tab.Item);
-        _openTabs.Remove(tab);
+        SessionTabs.Items.Remove(current.Item);
+        _openTabs.Remove(current);
 
         if (wasSelected && _openTabs.Count > 0)
         {
@@ -881,10 +1084,19 @@ public partial class MainWindow : Window
             e.Handled = true;
             _ = CreateSessionAsync(GetTargetGroupPath());
         }
-        else if (shift && e.Key == Key.F)
+        else if (shift && e.Key == Key.G)
         {
             e.Handled = true;
             _ = CreateFolderAsync(GetTargetGroupPath());
+        }
+        else if (shift && e.Key == Key.F)
+        {
+            // Ctrl+Shift+F：在终端内查找。
+            e.Handled = true;
+            if ((SessionTabs.SelectedItem as TabItem)?.Content is TerminalTabView searchView)
+            {
+                searchView.OpenSearch();
+            }
         }
         else if (shift && e.Key == Key.W)
         {

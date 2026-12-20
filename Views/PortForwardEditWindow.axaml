@@ -1,0 +1,71 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="KiteShell.Views.PortForwardEditWindow"
+        Title="端口转发规则"
+        Width="500"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource AppBgBrush}">
+    <Window.Styles>
+        <Style Selector="TextBlock.label">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+            <Setter Property="Margin" Value="1,0,0,4" />
+        </Style>
+    </Window.Styles>
+
+    <StackPanel Margin="24" Spacing="12">
+        <StackPanel Spacing="4">
+            <TextBlock x:Name="HeaderText" Text="添加端口转发" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Text="规则会随会话保存，连接后按勾选自动启动" Classes="muted" FontSize="11.5" />
+        </StackPanel>
+
+        <StackPanel Spacing="0">
+            <TextBlock Classes="label" Text="转发类型" />
+            <ComboBox x:Name="TypeCombo" HorizontalAlignment="Stretch" SelectionChanged="OnTypeChanged">
+                <ComboBoxItem Content="本地转发（-L）：本机监听，经服务器访问目标" />
+                <ComboBoxItem Content="远程转发（-R）：服务器监听，转发回本机可达目标" />
+                <ComboBoxItem Content="动态代理（-D）：本机 SOCKS5 代理，经服务器访问任意目标" />
+            </ComboBox>
+        </StackPanel>
+
+        <TextBlock x:Name="HintText" Classes="muted" FontSize="11" TextWrapping="Wrap" />
+
+        <Grid ColumnDefinitions="*,12,120">
+            <StackPanel Spacing="0">
+                <TextBlock x:Name="BindHostLabel" Classes="label" Text="监听地址" />
+                <TextBox x:Name="BindHostBox" PlaceholderText="127.0.0.1" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Spacing="0">
+                <TextBlock x:Name="BindPortLabel" Classes="label" Text="监听端口" />
+                <TextBox x:Name="BindPortBox" PlaceholderText="8080" />
+            </StackPanel>
+        </Grid>
+
+        <Grid x:Name="TargetGrid" ColumnDefinitions="*,12,120">
+            <StackPanel Spacing="0">
+                <TextBlock x:Name="TargetHostLabel" Classes="label" Text="目标主机（相对服务器 / 本机）" />
+                <TextBox x:Name="TargetHostBox" PlaceholderText="127.0.0.1 或 10.0.0.5" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Spacing="0">
+                <TextBlock x:Name="TargetPortLabel" Classes="label" Text="目标端口" />
+                <TextBox x:Name="TargetPortBox" PlaceholderText="80" />
+            </StackPanel>
+        </Grid>
+
+        <CheckBox x:Name="AutoStartCheck" Content="连接建立后自动启动此规则" IsChecked="True" />
+
+        <TextBlock x:Name="ErrorText"
+                   Foreground="{DynamicResource DangerBrush}"
+                   FontSize="11.5"
+                   TextWrapping="Wrap"
+                   IsVisible="False" />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,4,0,0">
+            <Button Content="取消" MinWidth="80" Click="OnCancelClick" />
+            <Button Classes="accent" Content="保存" MinWidth="80" Click="OnSaveClick" />
+        </StackPanel>
+    </StackPanel>
+</Window>

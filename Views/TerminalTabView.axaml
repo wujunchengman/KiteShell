@@ -11,6 +11,43 @@
                                           FontSize="14"
                                           RightClickAction="CopyOrPaste" />
 
+                <!-- 终端内查找 -->
+                <Border x:Name="SearchBar"
+                        IsVisible="False"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        Margin="0,8,18,0"
+                        Padding="6,5"
+                        CornerRadius="8"
+                        Background="#F21A1F2C"
+                        BorderBrush="{DynamicResource BorderBrush}"
+                        BorderThickness="1">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <TextBox x:Name="SearchBox"
+                                 Width="190"
+                                 MinHeight="26"
+                                 FontSize="11.5"
+                                 PlaceholderText="在终端中查找…"
+                                 TextChanged="OnSearchTextChanged"
+                                 KeyDown="OnSearchBoxKeyDown" />
+                        <TextBlock x:Name="SearchCountText"
+                                   MinWidth="56"
+                                   FontSize="10.5"
+                                   Classes="muted"
+                                   TextAlignment="Center"
+                                   VerticalAlignment="Center" />
+                        <Button Classes="icon tiny" Click="OnSearchPreviousClick" ToolTip.Tip="上一个匹配（Shift+Enter）">
+                            <PathIcon Data="{StaticResource IconArrowUp}" Width="12" Height="12" />
+                        </Button>
+                        <Button Classes="icon tiny" Click="OnSearchNextClick" ToolTip.Tip="下一个匹配（Enter）">
+                            <PathIcon Data="M12 19l-6-6 1.4-1.4L11 15.2V5h2v10.2l3.6-3.6L18 13z" Width="12" Height="12" />
+                        </Button>
+                        <Button Classes="icon tiny" Click="OnSearchCloseClick" ToolTip.Tip="关闭查找（Esc）">
+                            <PathIcon Data="{StaticResource IconClose}" Width="11" Height="11" />
+                        </Button>
+                    </StackPanel>
+                </Border>
+
                 <Border x:Name="ConnectingOverlay"
                         IsVisible="False"
                         Background="#EA0E1118">
@@ -35,11 +72,18 @@
                                FontSize="11.5"
                                TextWrapping="Wrap"
                                VerticalAlignment="Center" />
-                    <Button Grid.Column="1"
-                            Classes="flat"
-                            Content="重新连接"
-                            Foreground="White"
-                            Click="OnReconnectClick" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                        <Button x:Name="StopAutoReconnectButton"
+                                Classes="flat"
+                                Content="停止重连"
+                                Foreground="White"
+                                IsVisible="False"
+                                Click="OnStopAutoReconnectClick" />
+                        <Button Classes="flat"
+                                Content="重新连接"
+                                Foreground="White"
+                                Click="OnReconnectClick" />
+                    </StackPanel>
                 </Grid>
             </Border>
 
@@ -57,6 +101,7 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                        <Button x:Name="ForwardButton" Classes="flat" Content="转发" Click="OnOpenForwardClick" ToolTip.Tip="管理端口转发（本地 / 远程 / 动态 SOCKS5）" />
                         <Button x:Name="SftpButton" Classes="flat" Content="SFTP" Click="OnToggleSftpClick" ToolTip.Tip="打开 SFTP 文件面板（支持拖拽上传）" />
                         <Button x:Name="ReconnectButton" Classes="flat" Content="重连" Click="OnReconnectClick" />
                         <Button Classes="flat" Content="清屏" Click="OnClearClick" />
@@ -78,7 +123,7 @@
                 BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="1,0,0,0"
                 IsVisible="False">
-            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
+            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto,Auto">
                 <Grid Grid.Row="0" Margin="12,10,8,6" ColumnDefinitions="Auto,*,Auto,Auto,Auto">
                     <PathIcon Data="{StaticResource IconSftp}" Width="15" Height="15" Foreground="{DynamicResource AccentBrush}" />
                     <TextBlock Grid.Column="1" Text="SFTP 文件" Margin="8,0" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
@@ -171,6 +216,9 @@
                         </ListBox.ItemTemplate>
                         <ListBox.ContextMenu>
                             <ContextMenu>
+                                <MenuItem Header="用本地编辑器编辑（保存后自动上传）" Click="OnSftpEditClick" />
+                                <MenuItem Header="复制远端路径" Click="OnSftpCopyPathClick" />
+                                <Separator />
                                 <MenuItem Header="下载" Click="OnSftpDownloadClick" />
                                 <MenuItem Header="重命名" Click="OnSftpRenameClick" />
                                 <Separator />
@@ -220,7 +268,41 @@
                     </Border>
                 </Grid>
 
-                <Border Grid.Row="4" BorderBrush="#232A38" BorderThickness="0,1,0,0" Padding="6,4">
+                <!-- 传输进度（上传 / 下载时显示） -->
+                <Border x:Name="TransferPanel"
+                        Grid.Row="4"
+                        IsVisible="False"
+                        Background="#141824"
+                        BorderBrush="#232A38"
+                        BorderThickness="0,1,0,0"
+                        Padding="10,7">
+                    <StackPanel Spacing="5">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock x:Name="TransferTitleText"
+                                       FontSize="10.5"
+                                       TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center" />
+                            <Button x:Name="TransferCancelButton"
+                                    Grid.Column="1"
+                                    Classes="flat"
+                                    Content="取消"
+                                    Padding="7,1"
+                                    FontSize="10.5"
+                                    Click="OnTransferCancelClick" />
+                        </Grid>
+                        <ProgressBar x:Name="TransferProgressBar"
+                                     Height="4"
+                                     Minimum="0"
+                                     Maximum="1"
+                                     Value="0" />
+                        <TextBlock x:Name="TransferDetailText"
+                                   FontSize="10"
+                                   Foreground="#8B94A7"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Row="5" BorderBrush="#232A38" BorderThickness="0,1,0,0" Padding="6,4">
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <StackPanel Orientation="Horizontal" Spacing="1">
                             <Button Classes="icon tiny" Click="OnSftpUploadClick" ToolTip.Tip="上传文件（也可直接拖拽文件/文件夹）">

@@ -1,0 +1,112 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="KiteShell.Views.SettingsWindow"
+        Title="设置"
+        Width="560"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource AppBgBrush}">
+    <Window.Styles>
+        <Style Selector="TextBlock.label">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+            <Setter Property="Margin" Value="1,0,0,4" />
+        </Style>
+    </Window.Styles>
+
+    <Grid RowDefinitions="Auto,Auto,Auto">
+        <StackPanel Margin="24,22,24,4" Spacing="4">
+            <TextBlock Text="设置" FontSize="19" FontWeight="SemiBold" />
+            <TextBlock Text="外观与连接行为，保存后立即应用到所有终端标签" Classes="muted" FontSize="11.5" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" Margin="24,14,24,0" VerticalScrollBarVisibility="Auto" MaxHeight="520">
+            <StackPanel Spacing="14">
+                <Border Classes="card" Padding="16">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="终端外观" FontWeight="SemiBold" FontSize="12.5" />
+
+                        <StackPanel Spacing="0">
+                            <TextBlock Classes="label" Text="字体（可填多个备选字体，以逗号分隔）" />
+                            <TextBox x:Name="FontFamilyBox" PlaceholderText="JetBrains Mono, Consolas, monospace" />
+                            <ComboBox x:Name="FontPresetCombo"
+                                      Margin="0,6,0,0"
+                                      HorizontalAlignment="Stretch"
+                                      PlaceholderText="从预设字体中选择..."
+                                      SelectionChanged="OnFontPresetChanged" />
+                        </StackPanel>
+
+                        <Grid ColumnDefinitions="*,12,*">
+                            <StackPanel Spacing="0">
+                                <TextBlock Classes="label" Text="字号（8 - 40）" />
+                                <NumericUpDown x:Name="FontSizeBox"
+                                               Minimum="8"
+                                               Maximum="40"
+                                               Increment="1"
+                                               FormatString="0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Spacing="0">
+                                <TextBlock Classes="label" Text="滚动历史行数（0 - 100000）" />
+                                <NumericUpDown x:Name="ScrollbackBox"
+                                               Minimum="0"
+                                               Maximum="100000"
+                                               Increment="500"
+                                               FormatString="0" />
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Text="修改滚动行数后，新开标签、重连或清屏时生效。"
+                                   Classes="muted"
+                                   FontSize="10.5" />
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="card" Padding="16">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="连接与编辑" FontWeight="SemiBold" FontSize="12.5" />
+
+                        <CheckBox x:Name="AutoReconnectCheck"
+                                  Content="连接意外断开后自动重连（最多 5 次，指数退避）" />
+
+                        <StackPanel Spacing="0">
+                            <TextBlock Classes="label" Text="远端文件编辑器的启动命令（可选）" />
+                            <TextBox x:Name="EditorCommandBox"
+                                     PlaceholderText="留空使用系统默认程序，例如：code --wait 或 notepad" />
+                            <TextBlock Text="在 SFTP 右键“用本地编辑器编辑”时使用；文件路径会作为最后一个参数追加。"
+                                       Classes="muted"
+                                       FontSize="10.5"
+                                       Margin="0,5,0,0"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="card" Padding="16">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="恢复默认" FontWeight="SemiBold" FontSize="12.5" />
+                        <Button Content="恢复默认设置" Click="OnResetDefaultsClick" HorizontalAlignment="Left" />
+                    </StackPanel>
+                </Border>
+
+                <TextBlock x:Name="ErrorText"
+                           Foreground="{DynamicResource DangerBrush}"
+                           FontSize="11.5"
+                           TextWrapping="Wrap"
+                           IsVisible="False" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="2"
+                BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="0,1,0,0"
+                Background="{DynamicResource HeaderBrush}"
+                Padding="24,12"
+                Margin="0,14,0,0">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                <Button Content="取消" MinWidth="82" Click="OnCancelClick" />
+                <Button Classes="accent" Content="保存" MinWidth="82" Click="OnSaveClick" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

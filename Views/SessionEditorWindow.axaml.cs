@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
@@ -9,6 +10,7 @@ namespace KiteShell.Views;
 public partial class SessionEditorWindow : Window
 {
     private SessionNode _draft = new();
+    private List<SessionNode> _jumpCandidates = new();
 
     public SessionEditorWindow()
     {
@@ -31,7 +33,8 @@ public partial class SessionEditorWindow : Window
         string? groupPath,
         bool isNew,
         bool hasStoredPassword,
-        bool hasStoredPassphrase)
+        bool hasStoredPassphrase,
+        IReadOnlyList<SessionNode>? jumpCandidates = null)
     {
         _draft = node.Clone(newIds: false);
         DialogTitle.Text = isNew ? "新建 SSH 会话" : "编辑 SSH 会话";
@@ -54,6 +57,19 @@ public partial class SessionEditorWindow : Window
             .FirstOrDefault(pair => string.Equals(pair.item.Hex, node.Accent, StringComparison.OrdinalIgnoreCase))
             .index;
         AccentCombo.SelectedIndex = accentIndex;
+
+        _jumpCandidates = jumpCandidates?
+            .Where(item => item.Id != node.Id)
+            .ToList() ?? new List<SessionNode>();
+        var jumpItems = new List<string> { "（不使用跳板机）" };
+        jumpItems.AddRange(_jumpCandidates.Select(item =>
+            string.IsNullOrWhiteSpace(item.Name) ? item.Target : $"{item.Name}  ({item.Target})"));
+        JumpCombo.ItemsSource = jumpItems;
+        var jumpIndex = string.IsNullOrEmpty(node.JumpHostId)
+            ? -1
+            : _jumpCandidates.FindIndex(item => string.Equals(item.Id, node.JumpHostId, StringComparison.Ordinal));
+        JumpCombo.SelectedIndex = jumpIndex >= 0 ? jumpIndex + 1 : 0;
+
         UpdateAuthPanels();
     }
 
@@ -125,6 +141,10 @@ public partial class SessionEditorWindow : Window
         _draft.Auth = useKey ? SshAuthMethod.PrivateKey : SshAuthMethod.Password;
         _draft.PrivateKeyPath = string.IsNullOrWhiteSpace(keyPath) ? null : keyPath;
         _draft.StartupCommand = string.IsNullOrWhiteSpace(StartupBox.Text) ? null : StartupBox.Text.Trim();
+        var jumpIndex = JumpCombo.SelectedIndex - 1;
+        _draft.JumpHostId = jumpIndex >= 0 && jumpIndex < _jumpCandidates.Count
+            ? _jumpCandidates[jumpIndex].Id
+            : null;
         _draft.SavePassword = SavePasswordCheck.IsChecked == true;
         _draft.Accent = SessionNode.AccentColors[
             Math.Clamp(AccentCombo.SelectedIndex, 0, SessionNode.AccentColors.Count - 1)].Hex;

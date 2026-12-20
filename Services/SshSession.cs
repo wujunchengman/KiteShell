@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using KiteShell.Models;
 using Renci.SshNet;
 using Renci.SshNet.Common;
 
@@ -15,6 +17,8 @@ namespace KiteShell.Services;
 public sealed class SshSession : IDisposable
 {
     private readonly object _gate = new();
+    private readonly Dictionary<string, ForwardedPort> _forwards = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _forwardErrors = new(StringComparer.Ordinal);
     private SshClient? _client;
     private ShellStream? _stream;
     private Channel<OutboundMessage>? _outbox;
@@ -29,6 +33,9 @@ public sealed class SshSession : IDisposable
     public event Action<byte[]>? BytesReceived;
 
     public event EventHandler<string>? Closed;
+
+    /// <summary>端口转发状态变化（启动、停止或异步出错），参数为规则 Id，可能在后台线程触发。</summary>
+    public event Action<string>? ForwardStateChanged;
 
     public bool IsConnected
     {
@@ -127,22 +134,149 @@ public sealed class SshSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// 在当前 SSH 连接上启动一条端口转发规则。成功返回 null，失败返回可展示的错误信息。
+    /// </summary>
+    public string? StartForward(PortForwardRule rule)
+    {
+        var validation = rule.Validate();
+        if (validation is not null)
+        {
+            RecordForwardError(rule.Id, validation);
+            return validation;
+        }
+
+        ForwardedPort port;
+        SshClient? client;
+        try
+        {
+            port = CreateForwardedPort(rule);
+        }
+        catch (Exception ex)
+        {
+            var message = DescribeForwardError(ex);
+            RecordForwardError(rule.Id, message);
+            return message;
+        }
+
+        var id = rule.Id;
+        port.Exception += (_, e) =>
+        {
+            lock (_gate)
+            {
+                _forwardErrors[id] = e.Exception is { } error
+                    ? DescribeForwardError(error)
+                    : "端口转发出错。";
+            }
+
+            ForwardStateChanged?.Invoke(id);
+        };
+
+        lock (_gate)
+        {
+            client = _client;
+            if (client is null || !client.IsConnected)
+            {
+                port.Dispose();
+                _forwardErrors[id] = "SSH 会话尚未连接。";
+                return _forwardErrors[id];
+            }
+
+            if (_forwards.ContainsKey(id))
+            {
+                port.Dispose();
+                return null;
+            }
+
+            try
+            {
+                client.AddForwardedPort(port);
+                port.Start();
+                _forwards[id] = port;
+                _forwardErrors.Remove(id);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    client.RemoveForwardedPort(port);
+                }
+                catch
+                {
+                    // 忽略清理异常。
+                }
+
+                port.Dispose();
+                _forwardErrors[id] = DescribeForwardError(ex);
+                return _forwardErrors[id];
+            }
+        }
+
+        ForwardStateChanged?.Invoke(id);
+        return null;
+    }
+
+    public void StopForward(string ruleId)
+    {
+        ForwardedPort? port;
+        SshClient? client;
+        lock (_gate)
+        {
+            _forwards.Remove(ruleId, out port);
+            _forwardErrors.Remove(ruleId);
+            client = _client;
+        }
+
+        if (port is null)
+        {
+            return;
+        }
+
+        DisposeForward(client, port);
+        ForwardStateChanged?.Invoke(ruleId);
+    }
+
+    public bool IsForwardActive(string ruleId)
+    {
+        lock (_gate)
+        {
+            return _forwards.TryGetValue(ruleId, out var port) && port.IsStarted;
+        }
+    }
+
+    public string? GetForwardError(string ruleId)
+    {
+        lock (_gate)
+        {
+            return _forwardErrors.TryGetValue(ruleId, out var error) ? error : null;
+        }
+    }
+
     public void Disconnect()
     {
         CancellationTokenSource? cts;
         ShellStream? stream;
         SshClient? client;
+        List<KeyValuePair<string, ForwardedPort>> forwards;
 
         lock (_gate)
         {
             cts = _cts;
             stream = _stream;
             client = _client;
+            forwards = new List<KeyValuePair<string, ForwardedPort>>(_forwards);
+            _forwards.Clear();
+            _forwardErrors.Clear();
             _outbox?.Writer.TryComplete();
             _outbox = null;
             _stream = null;
             _client = null;
             _cts = null;
+        }
+
+        foreach (var pair in forwards)
+        {
+            DisposeForward(client, pair.Value);
         }
 
         try
@@ -325,6 +459,84 @@ public sealed class SshSession : IDisposable
         {
             // 连接关闭或通道完成。
         }
+    }
+
+    private void RecordForwardError(string ruleId, string message)
+    {
+        lock (_gate)
+        {
+            _forwardErrors[ruleId] = message;
+        }
+
+        ForwardStateChanged?.Invoke(ruleId);
+    }
+
+    private static ForwardedPort CreateForwardedPort(PortForwardRule rule)
+    {
+        return rule.Type switch
+        {
+            PortForwardType.Local => new ForwardedPortLocal(
+                rule.BindHost,
+                (uint)rule.BindPort,
+                rule.TargetHost,
+                (uint)rule.TargetPort),
+            PortForwardType.Remote => new ForwardedPortRemote(
+                rule.BindHost,
+                (uint)rule.BindPort,
+                rule.TargetHost,
+                (uint)rule.TargetPort),
+            _ => new ForwardedPortDynamic(rule.BindHost, (uint)rule.BindPort),
+        };
+    }
+
+    private static void DisposeForward(SshClient? client, ForwardedPort port)
+    {
+        try
+        {
+            client?.RemoveForwardedPort(port);
+        }
+        catch
+        {
+            // 连接可能已断开。
+        }
+
+        try
+        {
+            if (port.IsStarted)
+            {
+                port.Stop();
+            }
+        }
+        catch
+        {
+            // 忽略停止异常。
+        }
+
+        try
+        {
+            port.Dispose();
+        }
+        catch
+        {
+            // 忽略释放异常。
+        }
+    }
+
+    private static string DescribeForwardError(Exception ex)
+    {
+        var message = ex.Message;
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return "端口转发启动失败。";
+        }
+
+        if (message.Contains("forward", StringComparison.OrdinalIgnoreCase)
+            && message.Contains("disabled", StringComparison.OrdinalIgnoreCase))
+        {
+            return "服务器禁用了端口转发（AllowTcpForwarding）。";
+        }
+
+        return "端口转发启动失败：" + message;
     }
 
     private enum OutboundKind

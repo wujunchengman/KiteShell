@@ -15,6 +15,7 @@ namespace KiteShell.Services;
 [JsonSerializable(typeof(SessionFile))]
 [JsonSerializable(typeof(List<Snippet>))]
 [JsonSerializable(typeof(Dictionary<string, KnownHostEntry>))]
+[JsonSerializable(typeof(AppSettings))]
 internal sealed partial class AppJsonContext : JsonSerializerContext
 {
     private static readonly JsonSerializerOptions SerializerOptions = new()
@@ -26,6 +27,7 @@ internal sealed partial class AppJsonContext : JsonSerializerContext
         {
             new JsonStringEnumConverter<SessionNodeType>(JsonNamingPolicy.CamelCase),
             new JsonStringEnumConverter<SshAuthMethod>(JsonNamingPolicy.CamelCase),
+            new JsonStringEnumConverter<PortForwardType>(JsonNamingPolicy.CamelCase),
         },
     };
 

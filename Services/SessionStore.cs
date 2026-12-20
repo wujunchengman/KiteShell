@@ -234,6 +234,28 @@ public sealed class SessionStore
                 : node.Name;
             node.Port = node.Port is > 0 and <= 65535 ? node.Port : 22;
             node.Accent = SessionNode.NormalizeAccent(node.Accent);
+            if (node.Forwards is null)
+            {
+                node.Forwards = new List<PortForwardRule>();
+            }
+            else
+            {
+                foreach (var rule in node.Forwards)
+                {
+                    rule.Normalize();
+                    if (string.IsNullOrWhiteSpace(rule.Id))
+                    {
+                        rule.Id = Guid.NewGuid().ToString("N");
+                    }
+                }
+            }
+
+            // 跳板机不能引用自身，否则连接时会形成循环。
+            if (string.Equals(node.JumpHostId, node.Id, StringComparison.Ordinal))
+            {
+                node.JumpHostId = null;
+            }
+
             Sanitize(node.Children);
         }
     }

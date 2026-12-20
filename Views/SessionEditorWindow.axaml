@@ -86,6 +86,16 @@
                 </StackPanel>
 
                 <StackPanel Classes="field">
+                    <TextBlock Classes="label" Text="跳板机（可选，经另一个已保存会话转发连接）" />
+                    <ComboBox x:Name="JumpCombo" HorizontalAlignment="Stretch" />
+                    <TextBlock Text="跳板机使用被引用会话自己的地址、认证方式与已保存凭据；SFTP 与端口转发同样经它建立。"
+                               Classes="muted"
+                               FontSize="10.5"
+                               TextWrapping="Wrap"
+                               Margin="0,5,0,0" />
+                </StackPanel>
+
+                <StackPanel Classes="field">
                     <TextBlock Classes="label" Text="标签颜色" />
                     <ComboBox x:Name="AccentCombo" HorizontalAlignment="Stretch" />
                 </StackPanel>

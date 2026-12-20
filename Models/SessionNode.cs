@@ -48,6 +48,12 @@ public sealed class SessionNode
 
     public string? StartupCommand { get; set; }
 
+    /// <summary>跳板机：引用会话树中另一个会话节点的 Id，连接时经它转发到本会话。</summary>
+    public string? JumpHostId { get; set; }
+
+    /// <summary>端口转发规则，连接后按规则自动启动（AutoStart）。</summary>
+    public List<PortForwardRule> Forwards { get; set; } = new();
+
     public string Accent { get; set; } = AccentColors[0].Hex;
 
     public DateTime? LastConnectedUtc { get; set; }
@@ -78,6 +84,8 @@ public sealed class SessionNode
             PrivateKeyPath = PrivateKeyPath,
             PassphraseCipher = PassphraseCipher,
             StartupCommand = StartupCommand,
+            JumpHostId = JumpHostId,
+            Forwards = Forwards is null ? new List<PortForwardRule>() : Forwards.ConvertAll(f => f.Clone()),
             Accent = Accent,
             LastConnectedUtc = LastConnectedUtc,
         };

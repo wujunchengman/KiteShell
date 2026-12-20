@@ -1,0 +1,81 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:KiteShell.Views"
+        x:Class="KiteShell.Views.PortForwardWindow"
+        Title="端口转发"
+        Width="620"
+        Height="500"
+        MinWidth="520"
+        MinHeight="400"
+        CanResize="True"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource AppBgBrush}">
+    <Grid RowDefinitions="Auto,*,Auto,Auto">
+        <StackPanel Margin="22,18,22,8" Spacing="4">
+            <TextBlock x:Name="HeaderText" Text="端口转发" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock x:Name="SubtitleText" Classes="muted" FontSize="11.5" />
+        </StackPanel>
+
+        <Border Grid.Row="1" Margin="22,6,22,0" Classes="card" ClipToBounds="True">
+            <ListBox x:Name="RulesList"
+                     SelectionMode="Single"
+                     DoubleTapped="OnRulesDoubleTapped">
+                <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="views:PortForwardRow">
+                        <Grid ColumnDefinitions="Auto,*,Auto" Margin="10,7" ColumnSpacing="10">
+                            <Ellipse Width="8"
+                                     Height="8"
+                                     Fill="{Binding StatusBrush}"
+                                     VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Spacing="2">
+                                <TextBlock Text="{Binding Title}" FontSize="12" />
+                                <TextBlock Text="{Binding Detail}"
+                                           FontSize="10.5"
+                                           Classes="mono muted"
+                                           TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="2"
+                                       Text="{Binding StatusText}"
+                                       FontSize="10.5"
+                                       Foreground="{Binding StatusBrush}"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+
+        <StackPanel Grid.Row="2" Margin="22,10,22,0" Spacing="8">
+            <TextBlock x:Name="HintText"
+                       Classes="muted"
+                       FontSize="10.5"
+                       TextWrapping="Wrap"
+                       Text="本地转发：在本机监听，经服务器访问目标；远程转发：在服务器监听，转发回本机；动态代理：在本机开 SOCKS5 端口。" />
+            <TextBlock x:Name="MessageText"
+                       FontSize="11"
+                       Foreground="{DynamicResource DangerBrush}"
+                       TextWrapping="Wrap"
+                       IsVisible="False" />
+        </StackPanel>
+
+        <Border Grid.Row="3"
+                BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="0,1,0,0"
+                Background="{DynamicResource HeaderBrush}"
+                Padding="22,10"
+                Margin="0,12,0,0">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Content="添加" Click="OnAddClick" />
+                    <Button x:Name="EditButton" Content="编辑" Click="OnEditClick" />
+                    <Button x:Name="DeleteButton" Content="删除" Click="OnDeleteClick" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="ToggleButton" Content="启动" Click="OnToggleClick" MinWidth="84" />
+                    <Button Content="关闭" Click="OnCloseClick" MinWidth="72" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
